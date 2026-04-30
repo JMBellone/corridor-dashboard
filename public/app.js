@@ -13,11 +13,109 @@ const state = {
   filters: { corridor: 'all', dataType: '', state: '' },
 };
 
+// ── State Choropleth ──────────────────────────────────────────────────────────
+const STATE_ABBREVS = {
+  Alabama: 'AL', Alaska: 'AK', Arizona: 'AZ', Arkansas: 'AR', California: 'CA',
+  Colorado: 'CO', Connecticut: 'CT', Delaware: 'DE', Florida: 'FL', Georgia: 'GA',
+  Hawaii: 'HI', Idaho: 'ID', Illinois: 'IL', Indiana: 'IN', Iowa: 'IA',
+  Kansas: 'KS', Kentucky: 'KY', Louisiana: 'LA', Maine: 'ME', Maryland: 'MD',
+  Massachusetts: 'MA', Michigan: 'MI', Minnesota: 'MN', Mississippi: 'MS', Missouri: 'MO',
+  Montana: 'MT', Nebraska: 'NE', Nevada: 'NV', 'New Hampshire': 'NH', 'New Jersey': 'NJ',
+  'New Mexico': 'NM', 'New York': 'NY', 'North Carolina': 'NC', 'North Dakota': 'ND',
+  Ohio: 'OH', Oklahoma: 'OK', Oregon: 'OR', Pennsylvania: 'PA', 'Rhode Island': 'RI',
+  'South Carolina': 'SC', 'South Dakota': 'SD', Tennessee: 'TN', Texas: 'TX', Utah: 'UT',
+  Vermont: 'VT', Virginia: 'VA', Washington: 'WA', 'West Virginia': 'WV',
+  Wisconsin: 'WI', Wyoming: 'WY',
+};
+
+let stateGeojsonData = null;
+let stateLayer = null;
+
+async function initStateChoropleth() {
+  try {
+    const r = await fetch('https://cdn.jsdelivr.net/gh/PublicaMundi/MappingAPI@master/data/geojson/us-states.json');
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    stateGeojsonData = await r.json();
+    stateLayer = L.geoJSON(stateGeojsonData, {
+      pane: 'statePane',
+      style: feature => stateStyle(STATE_ABBREVS[feature.properties.name] || ''),
+      onEachFeature: (feature, layer) => {
+        const abbrev = STATE_ABBREVS[feature.properties.name] || '';
+        const hasFeeds = abbrev && state.feeds.some(f => f.state === abbrev && f.dataType === 'wzdx');
+        if (hasFeeds) {
+          layer.bindTooltip(() => buildStateTooltip(abbrev), { sticky: true, opacity: 0.92 });
+          layer.on('click', () => stateClick(abbrev));
+        }
+      },
+    }).addTo(map);
+  } catch (e) {
+    console.warn('State choropleth unavailable:', e.message);
+  }
+}
+
+function updateStateChoropleth() {
+  if (!stateLayer) return;
+  stateLayer.eachLayer(layer => {
+    const abbrev = STATE_ABBREVS[layer.feature.properties.name] || '';
+    layer.setStyle(stateStyle(abbrev));
+  });
+}
+
+function stateStatus(abbrev) {
+  if (!abbrev) return 'none';
+  const feeds = state.feeds.filter(f => f.state === abbrev && f.dataType === 'wzdx');
+  if (!feeds.length) return 'none';
+  const statuses = feeds.map(f => {
+    if (f.status === 'inactive') return 'inactive';
+    const r = state.results[f.id];
+    if (!r) return 'pending';
+    if (r.requiresKey) return 'key';
+    if (r.accessible) return 'active';
+    return 'inactive';
+  });
+  if (statuses.includes('active'))  return 'active';
+  if (statuses.includes('pending')) return 'pending';
+  if (statuses.includes('key'))     return 'key';
+  return 'inactive';
+}
+
+function stateStyle(abbrev) {
+  const s = stateStatus(abbrev);
+  const base = { weight: 1, opacity: 0.6 };
+  if (s === 'active')   return { ...base, color: '#22c55e', fillColor: '#22c55e', fillOpacity: 0.15 };
+  if (s === 'key')      return { ...base, color: '#6366f1', fillColor: '#6366f1', fillOpacity: 0.15 };
+  if (s === 'inactive') return { ...base, color: '#475569', fillColor: '#475569', fillOpacity: 0.15 };
+  if (s === 'pending')  return { weight: 0.5, opacity: 0.3, color: '#94a3b8', fillColor: '#94a3b8', fillOpacity: 0.06 };
+  return { weight: 0.5, opacity: 0.2, color: '#334155', fillColor: 'transparent', fillOpacity: 0 };
+}
+
+function buildStateTooltip(abbrev) {
+  const feeds = state.feeds.filter(f => f.state === abbrev && f.dataType === 'wzdx');
+  if (!feeds.length) return '';
+  const s = stateStatus(abbrev);
+  const label = { active: '✓ Active', key: '🔑 Key Required', inactive: '✕ Inactive / Error', pending: 'Checking…' }[s] || '';
+  const names = feeds.map(f => f.name).join(', ');
+  return `<b>${abbrev}</b> — ${label}<br><span style="font-size:11px;color:#94a3b8">${escHtml(names)}</span>`;
+}
+
+function stateClick(abbrev) {
+  const feeds = state.feeds.filter(f => f.state === abbrev && f.dataType === 'wzdx');
+  if (!feeds.length) return;
+  const best = feeds.find(f => state.results[f.id]?.accessible)
+             || feeds.find(f => state.results[f.id]?.requiresKey)
+             || feeds[0];
+  selectFeed(best.id);
+}
+
 // ── Map ───────────────────────────────────────────────────────────────────────
 let map;
 
 function initMap() {
   map = L.map('map', { center: [31.5, -95], zoom: 5, zoomControl: true });
+
+  map.createPane('statePane');
+  map.getPane('statePane').style.zIndex = 350;
+
   L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
     attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> © <a href="https://carto.com/">CARTO</a>',
     subdomains: 'abcd', maxZoom: 19,
@@ -386,6 +484,7 @@ async function runChecks(feeds) {
       updateProgress(done, feeds.length);
       renderFeedList();
       updateNavChips();
+      updateStateChoropleth();
     }));
   }
 
@@ -450,6 +549,7 @@ async function init() {
   buildStateFilter();
   bindFilters();
   renderFeedList();
+  initStateChoropleth();
 
   document.getElementById('panel-close').addEventListener('click', hideDetailPanel);
 
@@ -460,6 +560,7 @@ async function init() {
     state.layers  = {};
     renderFeedList();
     updateNavChips();
+    updateStateChoropleth();
     runChecks(state.feeds);
   });
 

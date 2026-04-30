@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>I-10 / I-20 Corridor Monitor</title>
+  <title>Corridor Data Dashboard</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <link rel="stylesheet" href="style.css" />
 </head>
@@ -15,7 +15,7 @@
     <div class="nav-brand">
       <span class="brand-icon" aria-hidden="true">🛣</span>
       <div class="brand-text">
-        <span class="brand-title">I-10 / I-20 Corridor Monitor</span>
+        <span class="brand-title">Corridor Data Dashboard</span>
         <span class="brand-sub">Work Zones · Incidents · Road Conditions</span>
       </div>
     </div>
@@ -84,6 +84,13 @@
     <div class="legend-title">Corridors</div>
     <div class="legend-row"><span class="lline" style="background:#38bdf8"></span>I-10  (CA → FL)</div>
     <div class="legend-row"><span class="lline" style="background:#34d399"></span>I-20  (TX → SC)</div>
+  </div>
+  <div id="state-legend">
+    <div class="legend-title">State WZDx Coverage</div>
+    <div class="legend-row"><span class="lsq" style="background:#22c55e;opacity:0.7"></span>Active Feed</div>
+    <div class="legend-row"><span class="lsq" style="background:#6366f1;opacity:0.7"></span>Key Required</div>
+    <div class="legend-row"><span class="lsq" style="background:#475569;opacity:0.7"></span>Inactive / Error</div>
+    <div class="legend-row"><span class="lsq" style="background:transparent;border:1px solid #334155"></span>No State Feed</div>
   </div>
 </div>
 
