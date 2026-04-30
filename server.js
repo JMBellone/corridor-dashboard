@@ -603,5 +603,90 @@ app.delete('/api/feeds/:id/cache', (req, res) => {
   res.json({ ok: true });
 });
 
+// ─── National Bridge Inventory ─────────────────────────────────────────────────
+const BRIDGE_CACHE_TTL = 60 * 60 * 1000;
+const NBI_BASE   = 'https://services.arcgis.com/xOi1kZaI0eWDREZv/arcgis/rest/services/NTAD_National_Bridge_Inventory/FeatureServer/0/query';
+const NBI_FIELDS = 'BRIDGE_CONDITION,LATDD,LONGDD,STATE_CODE_001,LOCATION_009,YEAR_BUILT_027,FEATURES_DESC_006A,FACILITY_CARRIED_007';
+const FIPS_STATES = {
+  '01':'AL','04':'AZ','06':'CA','12':'FL','13':'GA',
+  '22':'LA','28':'MS','35':'NM','45':'SC','48':'TX',
+};
+
+async function fetchNbiRoute(routeNum) {
+  const features = [];
+  let offset = 0;
+  while (true) {
+    const params = new URLSearchParams({
+      where: `ROUTE_PREFIX_005B='1' AND ROUTE_NUMBER_005D='${routeNum}'`,
+      outFields: NBI_FIELDS,
+      resultOffset: offset,
+      resultRecordCount: 2000,
+      f: 'json',
+    });
+    const ctrl  = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 20000);
+    let data;
+    try {
+      const res = await fetch(`${NBI_BASE}?${params}`, { agent: tlsAgent, signal: ctrl.signal });
+      if (!res.ok) break;
+      data = await res.json();
+    } finally {
+      clearTimeout(timer);
+    }
+    const batch = data?.features || [];
+    if (!batch.length) break;
+    features.push(...batch);
+    if (!data.exceededTransferLimit) break;
+    offset += 2000;
+  }
+  return features;
+}
+
+function makeBridgeFeature(attrs, corridor) {
+  if (!attrs.LATDD || !attrs.LONGDD) return null;
+  const fips = String(attrs.STATE_CODE_001 || '').padStart(2, '0');
+  return {
+    type: 'Feature',
+    geometry: { type: 'Point', coordinates: [attrs.LONGDD, attrs.LATDD] },
+    properties: {
+      corridor,
+      cond:    attrs.BRIDGE_CONDITION || '?',
+      state:   FIPS_STATES[fips] || fips,
+      loc:     (attrs.LOCATION_009 || '').trim(),
+      yr:      attrs.YEAR_BUILT_027 || null,
+      desc:    (attrs.FEATURES_DESC_006A || '').trim(),
+      carried: (attrs.FACILITY_CARRIED_007 || '').trim(),
+    },
+  };
+}
+
+async function getBridges() {
+  const key = 'bridges_v1';
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.ts < BRIDGE_CACHE_TTL) return hit.data;
+
+  const [i10raw, i20raw] = await Promise.all([
+    fetchNbiRoute('00010'),
+    fetchNbiRoute('00020'),
+  ]);
+
+  const features = [
+    ...i10raw.map(f => makeBridgeFeature(f.attributes, 'I-10')),
+    ...i20raw.map(f => makeBridgeFeature(f.attributes, 'I-20')),
+  ].filter(Boolean);
+
+  const result = { type: 'FeatureCollection', features };
+  cache.set(key, { ts: Date.now(), data: result });
+  return result;
+}
+
+app.get('/api/bridges', async (_req, res) => {
+  try {
+    res.json(await getBridges());
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
 app.listen(PORT, () =>
   console.log(`\n  I-10/I-20 Corridor Dashboard → http://localhost:${PORT}\n`));

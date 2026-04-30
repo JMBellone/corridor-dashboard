@@ -55,6 +55,9 @@
         <select id="filter-state" class="flt">
           <option value="">All States</option>
         </select>
+        <div id="layer-toggles">
+          <button id="btn-bridges" class="btn-layer-toggle" title="Toggle National Bridge Inventory (FHWA NBI 2023)">🌉 Bridges (NBI)</button>
+        </div>
       </div>
       <div id="feed-list"></div>
     </aside>
@@ -91,6 +94,12 @@
     <div class="legend-row"><span class="lsq" style="background:#6366f1;opacity:0.7"></span>Key Required</div>
     <div class="legend-row"><span class="lsq" style="background:#475569;opacity:0.7"></span>Inactive / Error</div>
     <div class="legend-row"><span class="lsq" style="background:transparent;border:1px solid #334155"></span>No State Feed</div>
+  </div>
+  <div id="bridge-legend" hidden>
+    <div class="legend-title">Bridge Condition (NBI)</div>
+    <div class="legend-row"><span class="ldot" style="background:#22c55e"></span>Good</div>
+    <div class="legend-row"><span class="ldot" style="background:#f97316"></span>Fair</div>
+    <div class="legend-row"><span class="ldot" style="background:#ef4444"></span>Poor</div>
   </div>
 </div>
 

@@ -11,6 +11,9 @@ const state = {
   selected: null,
   checkingSet: new Set(),
   filters: { corridor: 'all', dataType: '', state: '' },
+  bridges: null,       // GeoJSON FeatureCollection (null = not yet loaded)
+  bridgeLayer: null,   // Leaflet layer
+  bridgeVisible: false,
 };
 
 // ── State Choropleth ──────────────────────────────────────────────────────────
@@ -119,6 +122,9 @@ function initMap() {
   map.createPane('statePane');
   map.getPane('statePane').style.zIndex = 350;
 
+  map.createPane('bridgePane');
+  map.getPane('bridgePane').style.zIndex = 375;
+
   L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
     attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> © <a href="https://carto.com/">CARTO</a>',
     subdomains: 'abcd', maxZoom: 19,
@@ -219,6 +225,113 @@ function applyAllFilters() {
       if (map.hasLayer(layer)) map.removeLayer(layer);
     }
   }
+
+  rebuildBridgeLayer();
+}
+
+// ── Bridge Layer ──────────────────────────────────────────────────────────────
+function bridgeColor(cond) {
+  if (cond === 'G') return '#22c55e';
+  if (cond === 'F') return '#f97316';
+  if (cond === 'P') return '#ef4444';
+  return '#94a3b8';
+}
+
+function rebuildBridgeLayer() {
+  if (state.bridgeLayer) {
+    map.removeLayer(state.bridgeLayer);
+    state.bridgeLayer = null;
+  }
+  if (!state.bridges || !state.bridgeVisible) return;
+
+  const { corridor } = state.filters;
+  const features = state.bridges.features.filter(f =>
+    corridor === 'all' || f.properties.corridor === corridor
+  );
+  if (!features.length) return;
+
+  state.bridgeLayer = L.geoJSON({ type: 'FeatureCollection', features }, {
+    pane: 'bridgePane',
+    pointToLayer: (f, latlng) => {
+      const c = bridgeColor(f.properties.cond);
+      return L.circleMarker(latlng, { radius: 4, color: c, fillColor: c, weight: 1, opacity: 0.9, fillOpacity: 0.8 });
+    },
+    onEachFeature: (feature, lyr) => {
+      lyr.on('click', () => showBridgeDetail(feature));
+    },
+  }).addTo(map);
+}
+
+async function loadBridges() {
+  if (state.bridges) return;
+  const res = await fetch('/api/bridges');
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  state.bridges = await res.json();
+}
+
+async function toggleBridges() {
+  const btn = document.getElementById('btn-bridges');
+  if (!state.bridgeVisible) {
+    state.bridgeVisible = true;
+    btn.classList.add('active');
+    if (!state.bridges) {
+      btn.textContent = '⌛ Loading…';
+      btn.disabled = true;
+      try {
+        await loadBridges();
+      } catch (_) {
+        state.bridgeVisible = false;
+        btn.classList.remove('active');
+        btn.textContent = '🌉 Bridges (NBI)';
+        btn.disabled = false;
+        return;
+      }
+      btn.textContent = '🌉 Bridges (NBI)';
+      btn.disabled = false;
+    }
+    document.getElementById('bridge-legend').hidden = false;
+    rebuildBridgeLayer();
+  } else {
+    state.bridgeVisible = false;
+    btn.classList.remove('active');
+    document.getElementById('bridge-legend').hidden = true;
+    if (state.bridgeLayer) {
+      map.removeLayer(state.bridgeLayer);
+      state.bridgeLayer = null;
+    }
+  }
+}
+
+function showBridgeDetail(feature) {
+  const p = feature.properties;
+  const condLabel = { G: 'Good', F: 'Fair', P: 'Poor' }[p.cond] || 'Unknown';
+  const condStyle = {
+    G: 'background:rgba(34,197,94,.15);color:#4ade80;border-color:rgba(34,197,94,.3)',
+    F: 'background:rgba(234,179,8,.15);color:#fbbf24;border-color:rgba(234,179,8,.3)',
+    P: 'background:rgba(239,68,68,.15);color:#f87171;border-color:rgba(239,68,68,.3)',
+  }[p.cond] || 'background:var(--bg3);color:var(--tx2);border-color:var(--bg4)';
+
+  let rows = '';
+  rows += kv('Condition', condLabel);
+  rows += kv('Corridor', p.corridor);
+  if (p.state)   rows += kv('State', p.state);
+  if (p.loc)     rows += kv('Location', p.loc);
+  if (p.yr)      rows += kv('Year Built', p.yr);
+  if (p.carried) rows += kv('Carries', p.carried);
+  if (p.desc)    rows += kv('Crosses', p.desc);
+
+  document.getElementById('panel-body').innerHTML = `
+    <div class="dp-header">
+      <div class="dp-title">${escHtml(p.loc || 'Bridge')}</div>
+      <div class="dp-sub">National Bridge Inventory · FHWA 2023</div>
+      <div class="dp-badges">
+        <span class="dp-badge" style="background:var(--bg3);color:var(--tx2);border-color:var(--bg4)">${escHtml(p.state || '?')}</span>
+        <span class="dp-badge" style="background:var(--bg3);color:var(--tx2);border-color:var(--bg4)">${escHtml(p.corridor)}</span>
+        <span class="dp-badge" style="${condStyle}">${escHtml(condLabel)}</span>
+      </div>
+    </div>
+    <div class="dp-section"><div class="dp-section-title">Bridge Details</div>${rows}</div>`;
+  document.getElementById('detail-panel').classList.remove('panel-hidden');
 }
 
 // ── Layer show/hide ───────────────────────────────────────────────────────────
@@ -655,6 +768,7 @@ async function init() {
   initStateChoropleth();
 
   document.getElementById('panel-close').addEventListener('click', hideDetailPanel);
+  document.getElementById('btn-bridges').addEventListener('click', toggleBridges);
 
   document.getElementById('refresh-btn').addEventListener('click', () => {
     state.results = {};
