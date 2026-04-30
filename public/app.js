@@ -105,6 +105,9 @@ function stateClick(abbrev) {
              || feeds.find(f => state.results[f.id]?.requiresKey)
              || feeds[0];
   selectFeed(best.id);
+  if (state.results[best.id]?.accessible) loadFeedEvents(best.id).then(() => {
+    showFeedDetail(best, state.results[best.id]);
+  });
 }
 
 // ── Map ───────────────────────────────────────────────────────────────────────
@@ -218,6 +221,40 @@ function applyAllFilters() {
   }
 }
 
+// ── Layer show/hide ───────────────────────────────────────────────────────────
+function showFeedLayer(feedId) {
+  const layer = state.layers[feedId];
+  if (layer && !map.hasLayer(layer)) layer.addTo(map);
+}
+
+function hideFeedLayer(feedId) {
+  const layer = state.layers[feedId];
+  if (layer && map.hasLayer(layer)) map.removeLayer(layer);
+}
+
+function isFeedLayerVisible(feedId) {
+  const layer = state.layers[feedId];
+  return !!(layer && map.hasLayer(layer));
+}
+
+async function loadFeedEvents(feedId) {
+  const feed = state.feeds.find(f => f.id === feedId);
+  if (!feed || feed.requiresKey || feed.status === 'inactive') return;
+  if (state.events[feedId]) {
+    showFeedLayer(feedId);
+    renderFeedList();
+    return;
+  }
+  try {
+    const res  = await fetch(`/api/feeds/${feedId}/events`);
+    const data = await res.json();
+    state.events[feedId] = data;
+    addEventLayer(feedId, data);
+    renderFeedList();
+    updateNavChips();
+  } catch (_) {}
+}
+
 // ── Popups ────────────────────────────────────────────────────────────────────
 function buildPopup(feature) {
   const p = feature.properties;
@@ -280,25 +317,70 @@ function showEventDetail(feature) {
 }
 
 function showFeedDetail(feed, result) {
-  let statusBlock = '';
+  const isWzdx     = feed.dataType === 'wzdx';
+  const accessible = result?.accessible === true;
+  const layerVis   = isFeedLayerVisible(feed.id);
+  const evCount    = state.events[feed.id]?.features?.length ?? result?.eventCount ?? 0;
+
+  // Status badge
+  let statusBadge = '';
+  if (!result) {
+    statusBadge = '<span class="dp-badge" style="background:var(--bg3);color:var(--tx2)">Checking…</span>';
+  } else if (feed.status === 'inactive') {
+    statusBadge = '<span class="dp-badge badge-dp-inactive">No API</span>';
+  } else if (result.dataStale) {
+    statusBadge = '<span class="dp-badge badge-dp-inactive">⚠ Stale</span>';
+  } else if (result.requiresKey) {
+    statusBadge = '<span class="dp-badge badge-dp-key">🔑 Key Required</span>';
+  } else if (!result.accessible) {
+    statusBadge = '<span class="dp-badge badge-dp-error">✕ Unreachable</span>';
+  } else {
+    statusBadge = '<span class="dp-badge badge-dp-active">✓ Active</span>';
+  }
+
+  // Alert blocks
+  let alertBlock = '';
   if (result?.requiresKey && feed.keyInfo) {
-    statusBlock = `<div class="dp-key-info">🔑 ${escHtml(feed.keyInfo)}</div>`;
+    alertBlock = `<div class="dp-key-info">🔑 ${escHtml(feed.keyInfo)}</div>`;
   } else if (feed.note) {
-    statusBlock = `<div class="dp-note">ℹ️ ${escHtml(feed.note)}</div>`;
+    alertBlock = `<div class="dp-note">ℹ️ ${escHtml(feed.note)}</div>`;
   } else if (result?.error && !result.requiresKey) {
-    statusBlock = `<div class="dp-note">⚠ ${escHtml(result.error)}</div>`;
+    alertBlock = `<div class="dp-note">⚠ ${escHtml(result.error)}</div>`;
+  }
+
+  // Quality metrics rows
+  let rows = '';
+  rows += kv('Data Type', isWzdx ? 'WZDx Work Zones' : feed.format === 'kml' ? 'KML Incidents' : 'Incident Alerts');
+  if (feed.corridors.length) rows += kv('Corridors', feed.corridors.join(', '));
+  if (accessible) {
+    rows += kv('Events', evCount.toLocaleString());
+    if (result.timeliness) {
+      const age = formatAge(result.timeliness.ageMin);
+      rows += kv('Last Updated', age + ' ago' + (result.dataStale ? ' ⚠' : ''));
+    }
+    if (result.publisher) rows += kv('Publisher', result.publisher);
+    if (result.responseTimeMs) rows += kv('Response Time', result.responseTimeMs + ' ms');
+  }
+  if (result?.checked) {
+    rows += kv('Last Checked', formatAge(Math.round((Date.now() - new Date(result.checked)) / 60000)) + ' ago');
+  }
+
+  // Toggle button (WZDx accessible feeds only)
+  let toggleBlock = '';
+  if (accessible && isWzdx) {
+    const loaded   = !!state.events[feed.id];
+    const btnLabel = layerVis
+      ? '✕ Hide Work Zones from Map'
+      : `📍 ${loaded ? 'Show' : 'Load & Show'} Work Zones (${evCount.toLocaleString()})`;
+    toggleBlock = `
+      <div class="dp-section">
+        <div class="dp-section-title">Map Layer</div>
+        <button id="btn-toggle-wz" class="btn-toggle-wz${layerVis ? ' active' : ''}" data-feed-id="${feed.id}">${btnLabel}</button>
+      </div>`;
   }
 
   const pills = feed.corridors.map(c =>
     `<span class="dp-badge" style="background:var(--bg3);color:var(--tx2);border-color:var(--bg4)">${c}</span>`).join('');
-
-  const events = state.events[feed.id];
-  const evCount = events?.features?.length ?? (result?.eventCount ?? '—');
-
-  let rows = kv('State', feed.state) + kv('Data Type', feed.dataType === 'wzdx' ? 'WZDx Work Zones' : 'Incidents / Alerts');
-  if (result?.eventCount !== undefined) rows += kv('Events Available', evCount);
-  if (result?.responseTimeMs)           rows += kv('Response Time', result.responseTimeMs + ' ms');
-  if (result?.checked)                  rows += kv('Last Checked', formatAge(Math.round((Date.now() - new Date(result.checked)) / 60000)) + ' ago');
 
   document.getElementById('panel-body').innerHTML = `
     <div class="dp-header">
@@ -307,10 +389,22 @@ function showFeedDetail(feed, result) {
       <div class="dp-badges">
         <span class="dp-badge" style="background:var(--bg3);color:var(--tx1);border-color:var(--bg4)">${feed.state}</span>
         ${pills}
+        ${statusBadge}
       </div>
     </div>
-    ${statusBlock}
-    <div class="dp-section"><div class="dp-section-title">Feed Info</div>${rows}</div>`;
+    ${alertBlock}
+    <div class="dp-section"><div class="dp-section-title">Feed Quality</div>${rows}</div>
+    ${toggleBlock}`;
+
+  document.getElementById('btn-toggle-wz')?.addEventListener('click', async () => {
+    if (isFeedLayerVisible(feed.id)) {
+      hideFeedLayer(feed.id);
+    } else {
+      await loadFeedEvents(feed.id);
+    }
+    renderFeedList();
+    showFeedDetail(feed, state.results[feed.id]);
+  });
 
   document.getElementById('detail-panel').classList.remove('panel-hidden');
 }
@@ -346,19 +440,22 @@ function renderFeedList() {
 }
 
 function buildCard(feed) {
-  const result   = state.results[feed.id];
-  const checking = state.checkingSet.has(feed.id);
-  const evts     = state.events[feed.id];
+  const result     = state.results[feed.id];
+  const checking   = state.checkingSet.has(feed.id);
+  const evts       = state.events[feed.id];
   const isSelected = state.selected === feed.id;
+  const layerVis   = isFeedLayerVisible(feed.id);
 
   const dotColor = checking ? '#94a3b8'
-    : !result         ? '#94a3b8'
-    : result.requiresKey ? '#6366f1'
+    : !result              ? '#94a3b8'
+    : result.requiresKey   ? '#6366f1'
+    : result.dataStale     ? '#475569'
     : result.accessible === false ? '#ef4444'
-    : evts?.features?.length ? '#22c55e'
+    : layerVis             ? '#22c55e'
+    : result.accessible    ? '#0ea5e9'
     : '#64748b';
 
-  const typeCls  = feed.dataType === 'wzdx' ? 'type-wzdx' : feed.format === 'kml' ? 'type-kml' : 'type-incident';
+  const typeCls   = feed.dataType === 'wzdx' ? 'type-wzdx' : feed.format === 'kml' ? 'type-kml' : 'type-incident';
   const typeLabel = feed.dataType === 'wzdx' ? 'WZDx' : feed.format === 'kml' ? 'KML' : '511';
 
   const corridorPills = feed.corridors.map(c =>
@@ -375,11 +472,19 @@ function buildCard(feed) {
     badge = '<span class="event-count-badge badge-inactive">No API</span>';
   } else if (!result.accessible) {
     badge = '<span class="event-count-badge badge-error">✕ Error</span>';
-  } else if (evts) {
-    badge = `<span class="event-count-badge badge-loaded">${evts.features.length} events</span>`;
+  } else if (layerVis) {
+    const n = evts?.features?.length ?? result.eventCount ?? 0;
+    badge = `<span class="event-count-badge badge-loaded">📍 ${n.toLocaleString()} on map</span>`;
   } else {
-    badge = `<span class="event-count-badge badge-checking">${result.eventCount ?? '—'} events</span>`;
+    const n = evts?.features?.length ?? result.eventCount ?? 0;
+    badge = `<span class="event-count-badge badge-checking">${n.toLocaleString()} events</span>`;
   }
+
+  const ageHint = (result?.timeliness && feed.dataType === 'wzdx' && !result.dataStale)
+    ? `<div class="card-age">Updated ${formatAge(result.timeliness.ageMin)} ago</div>`
+    : result?.dataStale
+    ? `<div class="card-age" style="color:var(--org)">⚠ Stale data</div>`
+    : '';
 
   return `
     <div class="feed-card ${isSelected ? 'selected' : ''}" data-id="${feed.id}">
@@ -394,6 +499,7 @@ function buildCard(feed) {
         ${corridorPills}
         ${badge}
       </div>
+      ${ageHint}
     </div>`;
 }
 
@@ -488,9 +594,6 @@ async function runChecks(feeds) {
     }));
   }
 
-  // After all checks, load events for accessible no-key feeds
-  const toLoad = feeds.filter(f => state.results[f.id]?.accessible && !f.requiresKey);
-  await loadAllEvents(toLoad);
 }
 
 async function loadAllEvents(feeds) {

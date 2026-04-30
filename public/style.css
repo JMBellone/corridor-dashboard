@@ -216,6 +216,21 @@ body {
 .dp-v { color: var(--tx0); font-weight: 600; text-align: right; max-width: 60%; word-break: break-word; }
 .dp-desc { font-size: 12px; color: var(--tx1); line-height: 1.5; }
 
+.badge-dp-active   { background: rgba(34,197,94,.15);  color: #4ade80; border-color: rgba(34,197,94,.3); }
+.badge-dp-key      { background: rgba(99,102,241,.15); color: #a5b4fc; border-color: rgba(99,102,241,.3); }
+.badge-dp-inactive { background: rgba(71,85,105,.2);   color: var(--tx2); border-color: rgba(71,85,105,.3); }
+.badge-dp-error    { background: rgba(239,68,68,.15);  color: var(--red); border-color: rgba(239,68,68,.3); }
+
+.btn-toggle-wz {
+  width: 100%; padding: 8px 12px; border-radius: 6px; font-size: 12px; font-weight: 600;
+  background: var(--bg3); border: 1px solid var(--bg4); color: var(--tx1);
+  cursor: pointer; transition: background .15s, border-color .15s, color .15s; text-align: left;
+}
+.btn-toggle-wz:hover { background: var(--bg4); border-color: var(--blue); color: var(--blue); }
+.btn-toggle-wz.active { background: rgba(14,165,233,.12); border-color: var(--blue); color: var(--blue); }
+
+.card-age { font-size: 10px; color: var(--tx3); margin-top: 2px; }
+
 .dp-key-info {
   padding: 10px; background: rgba(99,102,241,.1); border: 1px solid rgba(99,102,241,.3);
   border-radius: 6px; font-size: 12px; color: #c4b5fd; margin-bottom: 12px;

@@ -477,6 +477,7 @@ async function checkFeed(feed) {
     id: feed.id, checked: new Date().toISOString(),
     accessible: null, requiresKey: feed.requiresKey,
     error: null, eventCount: 0, responseTimeMs: null, httpStatus: null,
+    dataStale: false, timeliness: null, publisher: null,
   };
 
   if (feed.requiresKey)                  { result.error = 'API key required'; }
@@ -501,6 +502,18 @@ async function checkFeed(feed) {
           result.eventCount = feed.apiPlatform === 'ibi511'
             ? (data.data || data.events || []).length
             : (data.features || []).length;
+          if (feed.dataType === 'wzdx') {
+            const fi = data.road_event_feed_info || data.feed_info;
+            result.publisher = fi?.publisher || null;
+            if (fi?.update_date) {
+              const ud = new Date(fi.update_date);
+              if (!isNaN(ud)) {
+                const ageMin = Math.round((Date.now() - ud.getTime()) / 60000);
+                result.timeliness = { updateDate: fi.update_date, ageMin };
+                if (ageMin > 60 * 24 * 60) result.dataStale = true;
+              }
+            }
+          }
         }
       }
     } catch (err) {
