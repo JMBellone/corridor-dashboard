@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>I-10 / I-20 Corridor Monitor</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<div id="app">
+
+  <!-- ── Navbar ────────────────────────────────────────────────────────── -->
+  <nav id="navbar">
+    <div class="nav-brand">
+      <span class="brand-icon" aria-hidden="true">🛣</span>
+      <div class="brand-text">
+        <span class="brand-title">I-10 / I-20 Corridor Monitor</span>
+        <span class="brand-sub">Work Zones · Incidents · Road Conditions</span>
+      </div>
+    </div>
+    <div class="nav-right">
+      <div id="check-progress" class="check-progress" hidden>
+        <span id="progress-label">Checking feeds…</span>
+        <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+        <span id="progress-count">0/0</span>
+      </div>
+      <div class="nav-chips">
+        <div class="chip chip-total"  id="chip-total" ><span>—</span> Feeds</div>
+        <div class="chip chip-events" id="chip-events"><span>—</span> Events</div>
+        <div class="chip chip-wz"     id="chip-wz"    ><span>—</span> Work Zones</div>
+        <div class="chip chip-inc"    id="chip-inc"   ><span>—</span> Incidents</div>
+      </div>
+      <button id="refresh-btn" class="btn-refresh" title="Re-check all feeds">↻ Refresh</button>
+      <span id="last-refresh" class="last-refresh"></span>
+    </div>
+  </nav>
+
+  <!-- ── Body ──────────────────────────────────────────────────────────── -->
+  <div id="body">
+
+    <!-- Sidebar -->
+    <aside id="sidebar">
+      <div id="filter-row">
+        <div class="corridor-btns" id="corridor-btns">
+          <button class="btn-corridor active" data-corridor="all">All</button>
+          <button class="btn-corridor i10" data-corridor="I-10">I-10</button>
+          <button class="btn-corridor i20" data-corridor="I-20">I-20</button>
+        </div>
+        <select id="filter-type" class="flt">
+          <option value="">All Data Types</option>
+          <option value="wzdx">Work Zones (WZDx)</option>
+          <option value="incident">Incidents / Alerts</option>
+        </select>
+        <select id="filter-state" class="flt">
+          <option value="">All States</option>
+        </select>
+      </div>
+      <div id="feed-list"></div>
+    </aside>
+
+    <!-- Map -->
+    <div id="map"></div>
+
+    <!-- Detail panel -->
+    <aside id="detail-panel" class="panel-hidden">
+      <button id="panel-close" aria-label="Close">×</button>
+      <div id="panel-body"></div>
+    </aside>
+
+  </div>
+</div>
+
+<!-- Legend -->
+<div id="legend-stack">
+  <div id="type-legend">
+    <div class="legend-title">Event Type</div>
+    <div class="legend-row"><span class="ldot" style="background:#ef4444"></span>Incident — Major</div>
+    <div class="legend-row"><span class="ldot" style="background:#f97316"></span>Incident — Moderate / Work Zone</div>
+    <div class="legend-row"><span class="ldot" style="background:#eab308"></span>Incident — Minor</div>
+    <div class="legend-row"><span class="ldot" style="background:#94a3b8"></span>Condition / Unknown</div>
+  </div>
+  <div id="corridor-legend">
+    <div class="legend-title">Corridors</div>
+    <div class="legend-row"><span class="lline" style="background:#38bdf8"></span>I-10  (CA → FL)</div>
+    <div class="legend-row"><span class="lline" style="background:#34d399"></span>I-20  (TX → SC)</div>
+  </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

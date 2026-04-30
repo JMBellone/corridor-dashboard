@@ -1,0 +1,483 @@
+'use strict';
+
+// ── State ─────────────────────────────────────────────────────────────────────
+const state = {
+  feeds:    [],
+  results:  {},   // feedId → check result
+  events:   {},   // feedId → GeoJSON FeatureCollection
+  layers:   {},   // feedId → Leaflet GeoJSON layer
+  corridors: [],  // corridor GeoJSON features
+  corrLayers: {}, // corridorId → Leaflet polyline
+  selected: null,
+  checkingSet: new Set(),
+  filters: { corridor: 'all', dataType: '', state: '' },
+};
+
+// ── Map ───────────────────────────────────────────────────────────────────────
+let map;
+
+function initMap() {
+  map = L.map('map', { center: [31.5, -95], zoom: 5, zoomControl: true });
+  L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+    attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> © <a href="https://carto.com/">CARTO</a>',
+    subdomains: 'abcd', maxZoom: 19,
+  }).addTo(map);
+}
+
+// ── Corridors ─────────────────────────────────────────────────────────────────
+async function loadCorridors() {
+  const res  = await fetch('/api/corridors');
+  const data = await res.json();
+  state.corridors = data.features || [];
+
+  for (const f of state.corridors) {
+    const { id, color } = f.properties;
+    const layer = L.geoJSON(f, {
+      style: { color, weight: 4, opacity: 0.55, dashArray: null },
+    });
+    layer.bindTooltip(f.properties.name, { permanent: false, sticky: true });
+    layer.addTo(map);
+    state.corrLayers[id] = layer;
+  }
+}
+
+// ── Event styling ─────────────────────────────────────────────────────────────
+const IMPACT_COLORS = {
+  'all-lanes-closed': '#ef4444', 'some-lanes-closed': '#f97316',
+  'some-lanes-closed-merge-left': '#f97316', 'some-lanes-closed-merge-right': '#f97316',
+  'lanes-open-shift-left': '#eab308', 'lanes-open-shift-right': '#eab308',
+  'alternating-one-way': '#eab308', 'all-lanes-open': '#22c55e', 'unknown': '#64748b',
+};
+
+function eventColor(props) {
+  if (props.dataType === 'wzdx') {
+    return IMPACT_COLORS[props.vehicleImpact] || '#f97316';
+  }
+  const s = (props.severity || '').toUpperCase();
+  if (s === 'MAJOR')    return '#ef4444';
+  if (s === 'MODERATE') return '#f97316';
+  if (s === 'MINOR')    return '#eab308';
+  return '#94a3b8';
+}
+
+function eventStyle(feature) {
+  const c = eventColor(feature.properties);
+  return { color: c, fillColor: c, weight: 3, opacity: 0.85, fillOpacity: 0.7 };
+}
+
+// ── Event layers ──────────────────────────────────────────────────────────────
+function addEventLayer(feedId, geojson) {
+  if (state.layers[feedId]) {
+    map.removeLayer(state.layers[feedId]);
+  }
+  if (!geojson.features?.length) return;
+
+  const layer = L.geoJSON(geojson, {
+    style: eventStyle,
+    pointToLayer: (_f, latlng) => L.circleMarker(latlng, { radius: 6 }),
+    onEachFeature: (feature, lyr) => {
+      lyr.bindPopup(() => buildPopup(feature), { maxWidth: 280 });
+      lyr.on('mouseover', function () { this.setStyle({ weight: 5, opacity: 1 }); this.bringToFront(); });
+      lyr.on('mouseout',  function () { layer.resetStyle(this); });
+      lyr.on('click',     () => showEventDetail(feature));
+    },
+  }).addTo(map);
+
+  state.layers[feedId] = layer;
+  applyLayerVisibility(feedId);
+}
+
+function applyLayerVisibility(feedId) {
+  const layer = state.layers[feedId];
+  if (!layer) return;
+  const feed = state.feeds.find(f => f.id === feedId);
+  if (!feed) return;
+
+  const { corridor, dataType, state: stateFilter } = state.filters;
+  let visible = true;
+
+  if (corridor !== 'all' && !feed.corridors.includes(corridor)) visible = false;
+  if (dataType && feed.dataType !== dataType) visible = false;
+  if (stateFilter && feed.state !== stateFilter) visible = false;
+
+  if (visible) { if (!map.hasLayer(layer)) layer.addTo(map); }
+  else         { if (map.hasLayer(layer))  map.removeLayer(layer); }
+}
+
+function applyAllFilters() {
+  for (const feedId of Object.keys(state.layers)) {
+    applyLayerVisibility(feedId);
+  }
+
+  // Corridor line visibility
+  const { corridor } = state.filters;
+  for (const [id, layer] of Object.entries(state.corrLayers)) {
+    if (corridor === 'all' || corridor === id) {
+      if (!map.hasLayer(layer)) layer.addTo(map);
+    } else {
+      if (map.hasLayer(layer)) map.removeLayer(layer);
+    }
+  }
+}
+
+// ── Popups ────────────────────────────────────────────────────────────────────
+function buildPopup(feature) {
+  const p = feature.properties;
+  const typeLabel = p.dataType === 'wzdx' ? 'Work Zone' : (p.eventType || 'Incident');
+  const color = eventColor(p);
+  const fmt = d => d ? new Date(d).toLocaleString('en-US', { month:'short', day:'numeric', hour:'2-digit', minute:'2-digit' }) : '?';
+  return `
+    <div>
+      <div class="popup-title">${escHtml(p.headline || 'Event')}</div>
+      <div class="popup-row" style="color:${color};font-weight:600;margin-bottom:4px">${escHtml(typeLabel)}</div>
+      ${p.roadway ? `<div class="popup-row"><b>${escHtml(p.roadway)}</b>${p.direction ? ' · ' + escHtml(p.direction) : ''}</div>` : ''}
+      ${p.severity && p.severity !== 'UNKNOWN' ? `<div class="popup-row">Severity: <b>${escHtml(p.severity)}</b></div>` : ''}
+      ${p.startDate ? `<div class="popup-row" style="font-size:10px;color:#64748b;margin-top:3px">${fmt(p.startDate)}</div>` : ''}
+    </div>`;
+}
+
+// ── Detail Panel ──────────────────────────────────────────────────────────────
+function showEventDetail(feature) {
+  const p = feature.properties;
+  const color = eventColor(p);
+  const feed = state.feeds.find(f => f.id === p.feedId);
+  const fmt = d => d ? new Date(d).toLocaleString('en-US', { month:'short', day:'numeric', year:'numeric', hour:'2-digit', minute:'2-digit' }) : '—';
+
+  const sevBadge = ({
+    MAJOR:    'badge-sev-major',
+    MODERATE: 'badge-sev-moderate',
+    MINOR:    'badge-sev-minor',
+  }[p.severity] || 'badge-sev-unknown');
+
+  const typeBadge = p.dataType === 'wzdx' ? 'badge-type-wz' : 'badge-type-incident';
+  const typeLabel = p.dataType === 'wzdx' ? 'Work Zone' : (p.eventType || 'Incident');
+
+  let rows = '';
+  if (p.roadway)   rows += kv('Road', p.roadway);
+  if (p.direction) rows += kv('Direction', p.direction);
+  if (p.vehicleImpact) rows += kv('Impact', p.vehicleImpact.replace(/-/g,' '));
+  if (p.lanesAffected) rows += kv('Lanes Affected', `${p.lanesAffected} of ${p.totalLanes || '?'}`);
+  if (p.startDate) rows += kv('Start', fmt(p.startDate));
+  if (p.endDate)   rows += kv('Updated', fmt(p.endDate));
+  if (feed)        rows += kv('Source', feed.name);
+
+  const descBlock = p.description
+    ? `<div class="dp-section"><div class="dp-section-title">Description</div><div class="dp-desc">${escHtml(p.description.slice(0,400))}${p.description.length>400?'…':''}</div></div>`
+    : '';
+
+  document.getElementById('panel-body').innerHTML = `
+    <div class="dp-header">
+      <div class="dp-title">${escHtml(p.headline || 'Event')}</div>
+      <div class="dp-sub" style="color:${color}">${escHtml(typeLabel)}</div>
+      <div class="dp-badges">
+        <span class="dp-badge ${typeBadge}">${escHtml(typeLabel)}</span>
+        ${p.severity !== 'UNKNOWN' ? `<span class="dp-badge ${sevBadge}">${escHtml(p.severity)}</span>` : ''}
+        ${feed ? feed.corridors.map(c => `<span class="dp-badge" style="background:var(--bg3);color:var(--tx2);border-color:var(--bg4)">${c}</span>`).join('') : ''}
+      </div>
+    </div>
+    ${rows ? `<div class="dp-section"><div class="dp-section-title">Details</div>${rows}</div>` : ''}
+    ${descBlock}`;
+
+  document.getElementById('detail-panel').classList.remove('panel-hidden');
+}
+
+function showFeedDetail(feed, result) {
+  let statusBlock = '';
+  if (result?.requiresKey && feed.keyInfo) {
+    statusBlock = `<div class="dp-key-info">🔑 ${escHtml(feed.keyInfo)}</div>`;
+  } else if (feed.note) {
+    statusBlock = `<div class="dp-note">ℹ️ ${escHtml(feed.note)}</div>`;
+  } else if (result?.error && !result.requiresKey) {
+    statusBlock = `<div class="dp-note">⚠ ${escHtml(result.error)}</div>`;
+  }
+
+  const pills = feed.corridors.map(c =>
+    `<span class="dp-badge" style="background:var(--bg3);color:var(--tx2);border-color:var(--bg4)">${c}</span>`).join('');
+
+  const events = state.events[feed.id];
+  const evCount = events?.features?.length ?? (result?.eventCount ?? '—');
+
+  let rows = kv('State', feed.state) + kv('Data Type', feed.dataType === 'wzdx' ? 'WZDx Work Zones' : 'Incidents / Alerts');
+  if (result?.eventCount !== undefined) rows += kv('Events Available', evCount);
+  if (result?.responseTimeMs)           rows += kv('Response Time', result.responseTimeMs + ' ms');
+  if (result?.checked)                  rows += kv('Last Checked', formatAge(Math.round((Date.now() - new Date(result.checked)) / 60000)) + ' ago');
+
+  document.getElementById('panel-body').innerHTML = `
+    <div class="dp-header">
+      <div class="dp-title">${escHtml(feed.name)}</div>
+      <div class="dp-sub">${escHtml(feed.agency)}</div>
+      <div class="dp-badges">
+        <span class="dp-badge" style="background:var(--bg3);color:var(--tx1);border-color:var(--bg4)">${feed.state}</span>
+        ${pills}
+      </div>
+    </div>
+    ${statusBlock}
+    <div class="dp-section"><div class="dp-section-title">Feed Info</div>${rows}</div>`;
+
+  document.getElementById('detail-panel').classList.remove('panel-hidden');
+}
+
+function hideDetailPanel() {
+  document.getElementById('detail-panel').classList.add('panel-hidden');
+  state.selected = null;
+  document.querySelectorAll('.feed-card').forEach(el => el.classList.remove('selected'));
+}
+
+function kv(k, v) {
+  return `<div class="dp-kv"><span class="dp-k">${escHtml(k)}</span><span class="dp-v">${escHtml(String(v))}</span></div>`;
+}
+
+// ── Sidebar ───────────────────────────────────────────────────────────────────
+function renderFeedList() {
+  const { corridor, dataType, state: stFilter } = state.filters;
+  const visible = state.feeds.filter(f => {
+    if (corridor !== 'all' && !f.corridors.includes(corridor)) return false;
+    if (dataType  && f.dataType !== dataType)  return false;
+    if (stFilter  && f.state   !== stFilter)   return false;
+    return true;
+  });
+
+  const container = document.getElementById('feed-list');
+  container.innerHTML = visible.length
+    ? visible.map(f => buildCard(f)).join('')
+    : '<div style="padding:20px;text-align:center;color:var(--tx3)">No feeds match filters</div>';
+
+  container.querySelectorAll('.feed-card').forEach(el => {
+    el.addEventListener('click', () => selectFeed(el.dataset.id));
+  });
+}
+
+function buildCard(feed) {
+  const result   = state.results[feed.id];
+  const checking = state.checkingSet.has(feed.id);
+  const evts     = state.events[feed.id];
+  const isSelected = state.selected === feed.id;
+
+  const dotColor = checking ? '#94a3b8'
+    : !result         ? '#94a3b8'
+    : result.requiresKey ? '#6366f1'
+    : result.accessible === false ? '#ef4444'
+    : evts?.features?.length ? '#22c55e'
+    : '#64748b';
+
+  const typeCls  = feed.dataType === 'wzdx' ? 'type-wzdx' : feed.format === 'kml' ? 'type-kml' : 'type-incident';
+  const typeLabel = feed.dataType === 'wzdx' ? 'WZDx' : feed.format === 'kml' ? 'KML' : '511';
+
+  const corridorPills = feed.corridors.map(c =>
+    `<span class="corridor-pill ${c==='I-10'?'pill-i10':'pill-i20'}">${c}</span>`).join('');
+
+  let badge = '';
+  if (checking) {
+    badge = '<span class="event-count-badge badge-checking">Checking…</span>';
+  } else if (!result) {
+    badge = '<span class="event-count-badge badge-checking">—</span>';
+  } else if (result.requiresKey) {
+    badge = '<span class="event-count-badge badge-key">🔑 Key</span>';
+  } else if (feed.status === 'inactive') {
+    badge = '<span class="event-count-badge badge-inactive">No API</span>';
+  } else if (!result.accessible) {
+    badge = '<span class="event-count-badge badge-error">✕ Error</span>';
+  } else if (evts) {
+    badge = `<span class="event-count-badge badge-loaded">${evts.features.length} events</span>`;
+  } else {
+    badge = `<span class="event-count-badge badge-checking">${result.eventCount ?? '—'} events</span>`;
+  }
+
+  return `
+    <div class="feed-card ${isSelected ? 'selected' : ''}" data-id="${feed.id}">
+      <div class="card-row1">
+        <span class="card-dot ${checking ? 'checking' : ''}" style="background:${dotColor}"></span>
+        <span class="card-name">${feed.name}</span>
+        <span class="type-badge ${typeCls}">${typeLabel}</span>
+      </div>
+      <div class="card-agency">${feed.agency}</div>
+      <div class="card-row2">
+        <span class="state-pill">${feed.state}</span>
+        ${corridorPills}
+        ${badge}
+      </div>
+    </div>`;
+}
+
+function selectFeed(id) {
+  state.selected = id;
+  document.querySelectorAll('.feed-card').forEach(el =>
+    el.classList.toggle('selected', el.dataset.id === id));
+  const card = document.querySelector(`.feed-card[data-id="${id}"]`);
+  card?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+
+  const feed   = state.feeds.find(f => f.id === id);
+  const result = state.results[id];
+  showFeedDetail(feed, result);
+
+  // Zoom to events if loaded
+  const layer = state.layers[id];
+  if (layer && map.hasLayer(layer)) {
+    const bounds = layer.getBounds();
+    if (bounds.isValid()) map.fitBounds(bounds, { padding: [40,40], maxZoom: 10 });
+  }
+}
+
+// ── Nav chips ─────────────────────────────────────────────────────────────────
+function updateNavChips() {
+  const accessible = Object.values(state.results).filter(r => r.accessible).length;
+  let totalEvents = 0, wzCount = 0, incCount = 0;
+  for (const [id, evts] of Object.entries(state.events)) {
+    const n = evts.features?.length || 0;
+    totalEvents += n;
+    const feed = state.feeds.find(f => f.id === id);
+    if (feed?.dataType === 'wzdx')     wzCount  += n;
+    if (feed?.dataType === 'incident') incCount += n;
+  }
+  setText('chip-total',  state.feeds.length, 'span');
+  setText('chip-events', totalEvents || '—', 'span');
+  setText('chip-wz',     wzCount     || '—', 'span');
+  setText('chip-inc',    incCount    || '—', 'span');
+}
+
+function setText(id, val, sel) {
+  const el = document.getElementById(id)?.querySelector(sel);
+  if (el) el.textContent = val;
+}
+
+// ── Progress ──────────────────────────────────────────────────────────────────
+function updateProgress(done, total) {
+  const area = document.getElementById('check-progress');
+  if (done >= total) {
+    area.hidden = true;
+    const el = document.getElementById('last-refresh');
+    if (el) el.textContent = `Checked ${new Date().toLocaleTimeString()}`;
+  } else {
+    area.hidden = false;
+    document.getElementById('progress-fill').style.width  = `${Math.round((done/total)*100)}%`;
+    document.getElementById('progress-count').textContent = `${done}/${total}`;
+  }
+}
+
+// ── Feed loading ──────────────────────────────────────────────────────────────
+const BATCH = 4;
+
+async function runChecks(feeds) {
+  let done = 0;
+  updateProgress(0, feeds.length);
+
+  for (let i = 0; i < feeds.length; i += BATCH) {
+    const batch = feeds.slice(i, i + BATCH);
+    batch.forEach(f => state.checkingSet.add(f.id));
+    renderFeedList();
+
+    await Promise.all(batch.map(async feed => {
+      const ctrl = new AbortController();
+      const tid  = setTimeout(() => ctrl.abort(), 35000);
+      try {
+        const res  = await fetch(`/api/feeds/${feed.id}/check`, { signal: ctrl.signal });
+        state.results[feed.id] = await res.json();
+      } catch (e) {
+        state.results[feed.id] = {
+          id: feed.id, accessible: false,
+          error: e.name === 'AbortError' ? 'Check timed out' : e.message,
+          requiresKey: feed.requiresKey, checked: new Date().toISOString(), eventCount: 0,
+        };
+      } finally {
+        clearTimeout(tid);
+      }
+      state.checkingSet.delete(feed.id);
+      done++;
+      updateProgress(done, feeds.length);
+      renderFeedList();
+      updateNavChips();
+    }));
+  }
+
+  // After all checks, load events for accessible no-key feeds
+  const toLoad = feeds.filter(f => state.results[f.id]?.accessible && !f.requiresKey);
+  await loadAllEvents(toLoad);
+}
+
+async function loadAllEvents(feeds) {
+  await Promise.all(feeds.map(async feed => {
+    try {
+      const res  = await fetch(`/api/feeds/${feed.id}/events`);
+      const data = await res.json();
+      state.events[feed.id] = data;
+      addEventLayer(feed.id, data);
+      renderFeedList();
+      updateNavChips();
+    } catch (_) { /* ignore */ }
+  }));
+}
+
+// ── Filters ───────────────────────────────────────────────────────────────────
+function buildStateFilter() {
+  const states = [...new Set(state.feeds.map(f => f.state))].sort();
+  const sel = document.getElementById('filter-state');
+  sel.innerHTML = '<option value="">All States</option>'
+    + states.map(s => `<option value="${s}">${s}</option>`).join('');
+}
+
+function bindFilters() {
+  document.getElementById('corridor-btns').addEventListener('click', e => {
+    const btn = e.target.closest('.btn-corridor');
+    if (!btn) return;
+    document.querySelectorAll('.btn-corridor').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    state.filters.corridor = btn.dataset.corridor;
+    applyAllFilters();
+    renderFeedList();
+  });
+
+  document.getElementById('filter-type').addEventListener('change', e => {
+    state.filters.dataType = e.target.value;
+    applyAllFilters();
+    renderFeedList();
+  });
+
+  document.getElementById('filter-state').addEventListener('change', e => {
+    state.filters.state = e.target.value;
+    applyAllFilters();
+    renderFeedList();
+  });
+}
+
+// ── Init ──────────────────────────────────────────────────────────────────────
+async function init() {
+  initMap();
+  await loadCorridors();
+
+  const res   = await fetch('/api/feeds');
+  state.feeds = await res.json();
+
+  buildStateFilter();
+  bindFilters();
+  renderFeedList();
+
+  document.getElementById('panel-close').addEventListener('click', hideDetailPanel);
+
+  document.getElementById('refresh-btn').addEventListener('click', () => {
+    state.results = {};
+    state.events  = {};
+    for (const layer of Object.values(state.layers)) map.removeLayer(layer);
+    state.layers  = {};
+    renderFeedList();
+    updateNavChips();
+    runChecks(state.feeds);
+  });
+
+  await runChecks(state.feeds);
+}
+
+// ── Utilities ─────────────────────────────────────────────────────────────────
+function escHtml(str) {
+  if (!str) return '';
+  return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function formatAge(minutes) {
+  if (!minutes && minutes !== 0) return 'Unknown';
+  if (minutes < 1)    return 'just now';
+  if (minutes < 60)   return `${minutes}m`;
+  if (minutes < 1440) return `${Math.round(minutes/60)}h`;
+  return `${Math.round(minutes/1440)}d`;
+}
+
+document.addEventListener('DOMContentLoaded', init);

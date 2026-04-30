@@ -1,0 +1,10 @@
+{
+  "name": "corridor-dashboard",
+  "version": "1.0.0",
+  "description": "I-10 / I-20 corridor traffic & work zone monitor",
+  "scripts": { "start": "node server.js" },
+  "dependencies": {
+    "express": "^4.18.2",
+    "node-fetch": "^2.7.0"
+  }
+}
